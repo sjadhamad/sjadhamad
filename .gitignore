@@ -1,0 +1,6 @@
+.venv-baseline/
+__pycache__/
+*.pyc
+.pytest_cache/
+baseline-lab/data/
+*.db
