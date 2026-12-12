@@ -821,6 +821,8 @@ textarea {
     padding: 3px 7px;
   }
 }
+.san.prompt {font:600 clamp(14px,2vw,20px)/1.35 V,Arial,sans-serif;direction:rtl;letter-spacing:normal}
+#form .review-table {width:100%;text-align:center;font-size:clamp(12px,3.6vw,15px)}
 </style>
 <body>
 <!--
@@ -1121,7 +1123,7 @@ https://github.com/shaack/cm-chessboard
 <svg id="board" dir="ltr" class="board" viewBox="0 0 320 320" aria-label="رقعة الشطرنج"></svg>
 <div class="player"><div class="row grow" id="bottom"></div><button class="ghost" title="تسجيل الوقت المتبقي" onclick="clocks()"><svg class="ic" viewBox="0 0 24 24"><use href="#i-timer"/></svg></button><button onclick="finish(false)"><svg class="ic" viewBox="0 0 24 24"><use href="#i-flag"/></svg> إنهاء المباراة</button></div>
 </section><section class="side">
-<div class="panel suggest"><div class="row spread"><h3><svg class="ic" viewBox="0 0 24 24"><use href="#i-sparkles"/></svg> النقلة المقترحة</h3><span class="tag" role="status" id="status"></span></div>
+<div class="panel suggest"><div class="row spread"><h3><svg class="ic" viewBox="0 0 24 24"><use href="#i-sparkles"/></svg> <span id="suggestTitle">النقلة المقترحة</span></h3><span class="tag" role="status" id="status"></span></div>
 <div class="hero"><div class="row"><span class="san" id="san">…</span><button class="ghost" id="copy" title="نسخ النقلة" onclick="copyMove()"><svg class="ic" viewBox="0 0 24 24"><use href="#i-copy"/></svg></button></div><div class="row time" id="time"><span class="ring"><span><svg class="ic" viewBox="0 0 24 24"><use href="#i-check"/></svg></span></span><span aria-live="off" id="tick"></span></div></div>
 <div class="row spread muted"><span id="alternates">نقلات بديلة</span><div class="row"><span id="source"></span><button title="إخفاء أو إظهار الاقتراح" class="ghost" onclick="toggle()" id="eye"><svg class="ic" viewBox="0 0 24 24"><use href="#i-eye"/></svg></button></div></div><div class="choices" id="choices"></div></div>
 <div class="panel"><div class="row spread"><h3><svg class="ic" viewBox="0 0 24 24"><use href="#i-keyboard"/></svg> إدخال نقلة</h3><small dir="ltr">SAN / UCI</small></div><form class="row entry" id="entry"><input id="move" dir="ltr" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="e4, Nf3, e2e4" aria-label="النقلة"><button class="primary" id="send"></button></form></div>
@@ -4973,7 +4975,7 @@ function render() {
       : 'تعادل'
     : !mine
       ? 'دور الخصم'
-      : broken
+      : state.solo ? 'بدون محرك' : broken
         ? 'المحرك غير متاح'
         : 'جارٍ التحليل';
   players();
@@ -4981,7 +4983,7 @@ function render() {
   show();
   save();
   stats();
-  if (mine && !over && !broken) {
+  if (!state.solo && mine && !over && !broken) {
     pending = { fen: game.fen(), pv: [] };
     pump();
   }
@@ -5086,10 +5088,21 @@ function choose(i) {
   show();
 }
 function toggle() {
+  if (state.solo) return;
   hidden = !hidden;
   show();
 }
+const prompts = [
+  'ما تهديد الخصم بعد نقلته الأخيرة؟',
+  'هل لديك قطعة غير محمية؟',
+  'ما أقوى ردّ على النقلة التي تفكّر فيها؟',
+  'هل ملكك آمن بعد النقلة؟',
+  'أيّ قطعة يمكنك تحسين موقعها؟',
+];
 function show() {
+  $('suggestTitle').textContent = state.solo ? 'ألعب بنفسي' : 'النقلة المقترحة';
+  $('eye').hidden = !!state.solo;
+  $('san').classList.toggle('prompt', !!state.solo);
   let m = options[chosen];
   $('san').textContent = hidden ? '•••' : m?.san || '—';
   $('copy').hidden = !m || hidden;
@@ -5119,6 +5132,11 @@ function show() {
             : `<button dir="ltr" onclick="choose(${i})" title="${v.mate ? `M${v.mate}` : `${v.loss} cp`}">${v.san}<kbd>${i < chosen ? i + 1 : i}</kbd></button>`,
         )
         .join('');
+  if (state.solo) {
+    $('san').textContent = !legal.length ? 'انتهت المباراة' : game.turn() !== state.side
+      ? 'بانتظار نقلة الخصم' : prompts[Math.floor(pos / 2) % prompts.length];
+    $('alternates').textContent = 'التحليل بعد المباراة فقط';
+  }
   tick();
   paint();
 }
@@ -5170,6 +5188,7 @@ function numberField(id, label, value = '', min = 0, max = 100, step = 1) {
 function settings() {
   modal(
     'إعدادات التدريب',
+    `<label class="row"><input type="checkbox" id="solo" ${state.solo ? 'checked' : ''}>ألعب بنفسي · التحليل بعد المباراة فقط</label>` +
     numberField('elo', 'تقييمي الحالي', state.rating, 100, 3200) +
       numberField('cap', 'سقف المحرك', state.cap, 100, 3500) +
       `<label class="row"><input type="checkbox" id="trial" ${state.trial ? 'checked' : ''}>فترة مؤقتة · ${state.trial || 15} مباراة (−150)</label><label class="row"><input type="checkbox" id="daily" ${state.daily ? 'checked' : ''}>تدريب المراسلة Daily (−100)</label><small id="effective"></small><small>للتدريب والمراجعة فقط. لا تستخدم المحرك في مباريات تمنع المساعدة الخارجية.</small><button type="button" onclick="closeBox();finish(true)"><svg class="ic" viewBox="0 0 24 24"><use href="#i-notebook-pen"/></svg> مباراة بدون أداة</button>`,
@@ -5192,6 +5211,7 @@ function settings() {
       )
         state.plan = null;
       state.trial = nextTrial;
+      state.solo = $('solo').checked;
       state.daily = $('daily').checked;
       closeBox();
       render();
@@ -5268,7 +5288,7 @@ function range(r) {
 }
 function report(g) {
   const limits = range(g.rating);
-  return ['الدقة', 'التطابق']
+  return [g.review?.accuracy != null ? 'الدقة التقديرية' : 'الدقة', 'التطابق']
     .map((label, i) => {
       const n = i ? g.match : g.acc,
         a = limits?.[i * 2],
@@ -5291,21 +5311,44 @@ function readPGN(text) {
   };
 }
 
+// Both scores are from the mover's perspective. This local estimate is
+// based on changes in winning chances, not on the engine match rate.
+function accuracy(before, after) {
+  const chances = cp => 100 / (1 + Math.exp(-0.00368208 * cp));
+  const lost = Math.max(0, chances(before) - chances(after));
+  return Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * lost) - 3.1669));
+}
+
 // A separate worker keeps review independent of the training strength and PVs.
 function reviewMoves(g, positions, signal, progress) {
   const engine = createEngine();
-  const depth = 12;
+  const depth = 15;
   return new Promise((resolve, reject) => {
     let timer;
     const details = [];
     const history = [];
-    let cursor = 0;
+    let cursor = 0, score, before;
+    // Stockfish returns scores relative to the side to move. The next
+    // position is the opponent's turn, so reverse that score exactly once.
+    function record(after) {
+      const { move, num } = positions[details.length];
+      details.push({
+        num, played: move.san, best: before.best.san,
+        match: before.best.lan === move.lan,
+        accuracy: accuracy(before.score, after),
+      });
+      before = null;
+      next();
+    }
     function stop(error) {
       clearTimeout(timer);
       engine.terminate();
       signal.removeEventListener('abort', cancel);
       if (error) reject(error);
-      else resolve({ depth, details, matched: details.filter(x => x.match).length });
+      else resolve({
+        depth, details, matched: details.filter(x => x.match).length,
+        accuracy: +(details.reduce((sum, d) => sum + d.accuracy, 0) / details.length).toFixed(2),
+      });
     }
     const cancel = () => stop(new Error('Cancelled'));
     signal.addEventListener('abort', cancel);
@@ -5319,7 +5362,9 @@ function reviewMoves(g, positions, signal, progress) {
       timeout();
       // Preserve the preceding game history, including repetitions.
       const { ply } = positions[details.length];
-      while (cursor < ply) history.push(g.line[cursor++].uci);
+      const target = ply + (before ? 1 : 0);
+      while (cursor < target) history.push(g.line[cursor++].uci);
+      score = null;
       const previous = history.join(' ');
       engine.postMessage('position fen ' + g.start + (previous ? ' moves ' + previous : ''));
       engine.postMessage('go depth ' + depth);
@@ -5331,13 +5376,19 @@ function reviewMoves(g, positions, signal, progress) {
         engine.postMessage('setoption name MultiPV value 1');
         engine.postMessage('ucinewgame');
         next();
+      } else if (data.startsWith('info ')) {
+        const hit = data.match(/\bscore (cp|mate) (-?\d+)/);
+        if (hit) score = hit[1] === 'cp' ? Number(hit[2]) : Math.sign(Number(hit[2])) * 10000;
       } else if (data.startsWith('bestmove ')) {
-        const { move, num } = positions[details.length];
-        const best = new Chess(move.before).moves({verbose: true})
+        if (!Number.isFinite(score)) return stop(new Error('Missing evaluation'));
+        if (before) return record(-score);
+        const { move, terminal } = positions[details.length];
+        const best = new Chess(move.before).moves({ verbose: true })
           .find(m => m.lan === data.split(' ')[1]);
         if (!best) return stop(new Error('Invalid move'));
-        details.push({ num, played: move.san, best: best.san, match: best.lan === move.lan });
-        next();
+        before = { score, best };
+        if (terminal != null) record(terminal);
+        else next();
       }
     };
     timeout();
@@ -5348,21 +5399,23 @@ function matchReport(g) {
   const review = g.review;
   if (!review) return '';
   const { details, matched } = review;
+  const hasAccuracy = review.accuracy != null;
   return `<p>${matched} من ${details.length} من نقلاتك طابقت الخيار الأول (${g.side === 'w' ? 'الأبيض' : 'الأسود'}).</p>
+    ${hasAccuracy ? '<small>تقدير محلي لتغيّر فرص الفوز، وليس تقييم Chess.com الرسمي.</small>' : ''}
     <details><summary>تفاصيل النقلات · عمق ${review.depth}</summary>
-    <table style="width:100%;text-align:center"><thead><tr><th>رقم</th><th>نقلتك</th><th>المحرك</th><th>تطابق</th></tr></thead><tbody>
-    ${details.map(d => `<tr><td>${d.num}</td><td dir="ltr">${d.played}</td><td dir="ltr">${d.best}</td><td>${d.match ? '✓' : '—'}</td></tr>`).join('')}
+    <table class="review-table"><thead><tr><th>رقم</th><th>نقلتك</th><th>المحرك</th><th>تطابق</th>${hasAccuracy ? '<th>الدقة</th>' : ''}</tr></thead><tbody>
+    ${details.map(d => `<tr><td>${d.num}</td><td dir="ltr">${d.played}</td><td dir="ltr">${d.best}</td><td>${d.match ? '✓' : '—'}</td>${hasAccuracy ? `<td>${d.accuracy.toFixed(1)}%</td>` : ''}</tr>`).join('')}
     </tbody></table></details>`;
 }
 function finish(manual) {
   const needPGN = manual || !line.length;
   modal(
     manual ? 'مباراة بدون أداة' : 'إنهاء المباراة',
-    numberField('acc', 'الدقة من مراجعة المباراة (%)', '', 0, 100, 0.01) +
+    (needPGN ? '<label>دقة Game Review (اختيارية عند غياب PGN)<input id="acc" type="number" min="0" max="100" step="0.01" dir="ltr"></label>' : '') +
     `<label>لون نقلاتك<select id="reviewSide"><option value="w">الأبيض</option><option value="b" ${state.side === 'b' ? 'selected' : ''}>الأسود</option></select></label>
      <label>النتيجة (اختيارية)<select id="result"><option value="">تلقائي إن توفّرت</option><option>فوز</option><option>تعادل</option><option>خسارة</option></select></label>` +
-    (needPGN ? '<label>PGN لحساب التطابق (اختياري)<textarea id="reviewPGN" rows="3" dir="ltr" placeholder="1. e4 e5 2. Nf3 Nc6"></textarea></label>' : '') +
-    `<small id="reviewNote" role="status">${needPGN ? 'بدون نقلات تُحفظ الدقة فقط.' : 'سيُحسب التطابق تلقائيًا من سجل المباراة الكامل.'}</small>
+    (needPGN ? '<label>PGN لحساب الدقة والتطابق<textarea id="reviewPGN" rows="3" dir="ltr" placeholder="1. e4 e5 2. Nf3 Nc6"></textarea></label>' : '') +
+    `<small id="reviewNote" role="status">${needPGN ? 'الصق PGN للتحليل التلقائي، أو أدخل الدقة يدويًا فقط عند عدم توفر النقلات.' : 'سيُحسب تقدير الدقة والتطابق تلقائيًا من سجل المباراة الكامل.'}</small>
      <progress id="reviewProgress" hidden style="width:100%"></progress>`,
     'حفظ وعرض التقرير',
     async () => {
@@ -5373,7 +5426,7 @@ function finish(manual) {
         date: Date.now(), rating: state.rating, cap: effective(), manual,
         side: $('reviewSide').value, start: manual ? DEFAULT_POSITION : state.start,
         line: manual ? [] : line.slice(), result: $('result').value,
-        acc: +$('acc').value, match: null, trial: !!state.trial,
+        acc: $('acc')?.value ? +$('acc').value : null, match: null, trial: !!state.trial,
       };
       let result = manual ? null : state.pgnResult;
       const positions = [];
@@ -5388,7 +5441,10 @@ function finish(manual) {
         g.line = g.line.map((item, ply) => {
           const move = board.move(item.san);
           if (move.color === g.side)
-            positions.push({ move, num: item.num, ply });
+            positions.push({
+              move, num: item.num, ply,
+              terminal: board.isCheckmate() ? 10000 : board.isDraw() ? 0 : null,
+            });
           return { ...item, uci: move.lan };
         });
         if (board.isCheckmate()) result = board.turn() === 'w' ? '0-1' : '1-0';
@@ -5400,6 +5456,10 @@ function finish(manual) {
         }
       } catch {
         note.textContent = 'تعذّرت قراءة النقلات. تحقّق من PGN.';
+        return;
+      }
+      if (!positions.length && (g.acc == null || g.line.length)) {
+        note.textContent = g.line.length ? 'لا توجد نقلات للون المختار. تحقّق من لونك.' : 'الصق PGN أو أدخل الدقة لحفظ النتيجة.';
         return;
       }
       if (positions.length) {
@@ -5415,6 +5475,7 @@ function finish(manual) {
             bar.value = done;
             note.textContent = `تحليل نقلاتك محليًا: ${done} من ${total} · أغلق للإلغاء`;
           });
+          g.acc = g.review.accuracy;
           g.match = +(100 * g.review.matched / positions.length).toFixed(2);
         } catch {
           controls.forEach(c => c.disabled = false);
@@ -5428,13 +5489,6 @@ function finish(manual) {
       }
       state.games.push(g);
       if (state.trial) state.trial--;
-      const high = (x) => x.acc > range(x.rating)?.[1];
-      state.streak = high(g) ? (state.streak || 0) + 1 : 0;
-      if (state.streak === 2) {
-        if (confirm('الدقة مرتفعة لمباراتين. هل تريد خفض سقف التدريب 75 نقطة؟'))
-          state.cap = Math.max(100, state.cap - 75);
-        state.streak = 0;
-      }
       closeBox();
       if (!manual) reset();
       else {
