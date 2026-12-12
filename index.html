@@ -4728,11 +4728,13 @@ function jump(n) {
   render();
 }
 function undo() {
+  state.pgnResult = null;
   line.pop();
   state.costs = state.costs?.filter((n) => n < line.length);
   jump(line.length);
 }
-function reset(start = DEFAULT_POSITION, moves = []) {
+function reset(start = DEFAULT_POSITION, moves = [], result = null) {
+  state.pgnResult = result;
   state.my = state.their = null;
   state.start = start;
   line = moves;
@@ -4783,6 +4785,7 @@ function play(raw) {
       state.costs.push(pos);
     }
   }
+  state.pgnResult = null;
   line.length = pos;
   line.push(compactMove(game.move(m.san)));
   pos++;
@@ -4800,18 +4803,9 @@ function importPGN() {
     'استيراد',
     () => {
       try {
-        let g = new Chess();
-        g.loadPgn($('pgn').value.trim());
-        let history = g.history({ verbose: true });
-        if (
-          history.some((m) => m.san === '--') ||
-          (!history.length && !g.getHeaders().FEN)
-        )
-          throw Error();
-        let start = history[0]?.before || g.fen();
-        new Chess(start);
+        const { start, moves, result } = readPGN($('pgn').value);
         closeBox();
-        reset(start, history.map(compactMove));
+        reset(start, moves, result);
       } catch {
         $('err').textContent = 'تعذّرت قراءة PGN. تحقق من النقلات والترقيم.';
       }
@@ -4875,25 +4869,31 @@ let worker,
 // Stockfish.js 17.1 lite-single: load the unchanged WASM directly from
 // memory. Fetching even a blob URL can fail for workers on file://.
 // Corresponding source: https://github.com/nmrugg/stockfish.js/tree/602fd7e1a571a2be71f242942db90483731f2a1f
+function createEngine() {
+  const src = $('engine').textContent.replace(
+    'u=function(n){r={locateFile:',
+    'u=function(n){r={wasmBinary:binary,locateFile:',
+  );
+  const js = URL.createObjectURL(
+    new Blob(
+      [
+        'const raw=atob("',
+        $('wasm').textContent,
+        '"),binary=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)binary[i]=raw.charCodeAt(i);\n',
+        src,
+      ],
+      { type: 'text/javascript' },
+    ),
+  );
+  try {
+    return new Worker(js);
+  } finally {
+    URL.revokeObjectURL(js);
+  }
+}
 function boot() {
   try {
-    const src = $('engine').textContent.replace(
-      'u=function(n){r={locateFile:',
-      'u=function(n){r={wasmBinary:binary,locateFile:',
-    );
-    const js = URL.createObjectURL(
-      new Blob(
-        [
-          'const raw=atob("',
-          $('wasm').textContent,
-          '"),binary=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)binary[i]=raw.charCodeAt(i);\n',
-          src,
-        ],
-        { type: 'text/javascript' },
-      ),
-    );
-    worker = new Worker(js);
-    URL.revokeObjectURL(js);
+    worker = createEngine();
     worker.onerror = fail;
     worker.onmessage = ({ data }) => {
       if (data === 'uciok') {
@@ -5219,15 +5219,32 @@ function settings() {
   $('form').oninput = update;
   update();
 }
+// Keep seconds in storage for compatibility with previously saved clocks.
+function clockField(id, label, seconds) {
+  const value = Math.min(600, seconds ?? 600);
+  const time = `${Math.floor(value / 60)}:${String(value % 60).padStart(2, '0')}`;
+  return `<label>${label} بالدقائق<input required id="${id}" dir="ltr" value="${time}" maxlength="8"></label>`;
+}
+function parseClock(value) {
+  const text = value.trim().replace(/[٠-٩]/g, n => n.charCodeAt(0) - 1632).replace(/[٫,]/, '.');
+  const parts = text.match(/^(\d{1,2}):([0-5]\d)$/);
+  const minutes = parts ? +parts[1] + parts[2] / 60 : /^\d{1,2}(\.\d+)?$/.test(text) ? +text : NaN;
+  return minutes <= 10 ? Math.round(minutes * 60) : NaN;
+}
 function clocks() {
   modal(
-    'الوقت المتبقي',
-    numberField('my', 'وقتي بالثواني', state.my ?? '', 0, 9999999) +
-      numberField('their', 'وقت الخصم بالثواني', state.their ?? '', 0, 9999999),
+    'الوقت المتبقي · مباراة 10 دقائق',
+    clockField('my', 'وقتي', state.my) + clockField('their', 'وقت الخصم', state.their) +
+      '<small id="clockNote" role="status">أدخل الدقائق من 0 إلى 10. مثال: 7:30 أو 7.5 لسبع دقائق ونصف.</small>',
     'مقارنة',
     () => {
-      state.my = +$('my').value;
-      state.their = +$('their').value;
+      const mine = parseClock($('my').value), theirs = parseClock($('their').value);
+      if (!Number.isFinite(mine) || !Number.isFinite(theirs)) {
+        $('clockNote').textContent = 'الوقت غير صالح. أدخل مدة بين 0:00 و10:00، مثل 8:45.';
+        return;
+      }
+      state.my = mine;
+      state.their = theirs;
       save();
       closeBox();
       toast(
@@ -5256,32 +5273,159 @@ function report(g) {
       const n = i ? g.match : g.acc,
         a = limits?.[i * 2],
         b = limits?.[i * 2 + 1];
+      if (n == null) return '<div class="record">التطابق غير متاح · لا توجد نقلات للون المختار.</div>';
       return `<div class="record"><b>${label} · ${n}%</b> <span class="accent">${!limits ? 'لا نطاق لهذا التصنيف' : n < a ? 'منخفض' : n > b ? 'مرتفع' : 'داخل النطاق'}</span>${limits ? `<br><small>النطاق المرجعي ${a}–${b}%</small>` : ''}</div>`;
     })
-    .join('');
+    .join('') + matchReport(g);
+}
+function readPGN(text) {
+  const board = new Chess();
+  board.loadPgn(text.trim());
+  const history = board.history({ verbose: true });
+  if (history.some(m => m.san === '--') || (!history.length && !board.getHeaders().FEN))
+    throw Error('Invalid game');
+  return {
+    start: history[0]?.before || board.fen(),
+    moves: history.map(compactMove),
+    result: board.getHeaders().Result,
+  };
+}
+
+// A separate worker keeps review independent of the training strength and PVs.
+function reviewMoves(g, positions, signal, progress) {
+  const engine = createEngine();
+  const depth = 12;
+  return new Promise((resolve, reject) => {
+    let timer;
+    const details = [];
+    const history = [];
+    let cursor = 0;
+    function stop(error) {
+      clearTimeout(timer);
+      engine.terminate();
+      signal.removeEventListener('abort', cancel);
+      if (error) reject(error);
+      else resolve({ depth, details, matched: details.filter(x => x.match).length });
+    }
+    const cancel = () => stop(new Error('Cancelled'));
+    signal.addEventListener('abort', cancel);
+    const timeout = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => stop(new Error('Timeout')), 30000);
+    };
+    function next() {
+      progress(details.length, positions.length);
+      if (details.length === positions.length) return stop();
+      timeout();
+      // Preserve the preceding game history, including repetitions.
+      const { ply } = positions[details.length];
+      while (cursor < ply) history.push(g.line[cursor++].uci);
+      const previous = history.join(' ');
+      engine.postMessage('position fen ' + g.start + (previous ? ' moves ' + previous : ''));
+      engine.postMessage('go depth ' + depth);
+    }
+    engine.onerror = () => stop(new Error('Stockfish'));
+    engine.onmessage = ({ data }) => {
+      if (data === 'uciok') {
+        engine.postMessage('setoption name UCI_LimitStrength value false');
+        engine.postMessage('setoption name MultiPV value 1');
+        engine.postMessage('ucinewgame');
+        next();
+      } else if (data.startsWith('bestmove ')) {
+        const { move, num } = positions[details.length];
+        const best = new Chess(move.before).moves({verbose: true})
+          .find(m => m.lan === data.split(' ')[1]);
+        if (!best) return stop(new Error('Invalid move'));
+        details.push({ num, played: move.san, best: best.san, match: best.lan === move.lan });
+        next();
+      }
+    };
+    timeout();
+    engine.postMessage('uci');
+  });
+}
+function matchReport(g) {
+  const review = g.review;
+  if (!review) return '';
+  const { details, matched } = review;
+  return `<p>${matched} من ${details.length} من نقلاتك طابقت الخيار الأول (${g.side === 'w' ? 'الأبيض' : 'الأسود'}).</p>
+    <details><summary>تفاصيل النقلات · عمق ${review.depth}</summary>
+    <table style="width:100%;text-align:center"><thead><tr><th>رقم</th><th>نقلتك</th><th>المحرك</th><th>تطابق</th></tr></thead><tbody>
+    ${details.map(d => `<tr><td>${d.num}</td><td dir="ltr">${d.played}</td><td dir="ltr">${d.best}</td><td>${d.match ? '✓' : '—'}</td></tr>`).join('')}
+    </tbody></table></details>`;
 }
 function finish(manual) {
+  const needPGN = manual || !line.length;
   modal(
     manual ? 'مباراة بدون أداة' : 'إنهاء المباراة',
-    `<label>النتيجة<select id="result"><option>فوز</option><option>تعادل</option><option>خسارة</option></select></label>` +
-      numberField('acc', 'الدقة من مراجعة المباراة (%)', '', 0, 100, 0.01) +
-      numberField('match', 'نسبة التطابق (%)', '', 0, 100, 0.01) +
-      `<small>القيم تُدخل يدويًا. النطاقات للتدريب وليست معايير رسمية.</small>`,
+    numberField('acc', 'الدقة من مراجعة المباراة (%)', '', 0, 100, 0.01) +
+    `<label>لون نقلاتك<select id="reviewSide"><option value="w">الأبيض</option><option value="b" ${state.side === 'b' ? 'selected' : ''}>الأسود</option></select></label>
+     <label>النتيجة (اختيارية)<select id="result"><option value="">تلقائي إن توفّرت</option><option>فوز</option><option>تعادل</option><option>خسارة</option></select></label>` +
+    (needPGN ? '<label>PGN لحساب التطابق (اختياري)<textarea id="reviewPGN" rows="3" dir="ltr" placeholder="1. e4 e5 2. Nf3 Nc6"></textarea></label>' : '') +
+    `<small id="reviewNote" role="status">${needPGN ? 'بدون نقلات تُحفظ الدقة فقط.' : 'سيُحسب التطابق تلقائيًا من سجل المباراة الكامل.'}</small>
+     <progress id="reviewProgress" hidden style="width:100%"></progress>`,
     'حفظ وعرض التقرير',
-    () => {
+    async () => {
+      const form = $('form'), note = $('reviewNote'), bar = $('reviewProgress');
+      if (form.querySelector('.primary').disabled) return;
+      const pgn = $('reviewPGN')?.value.trim();
       const g = {
-        date: Date.now(),
-        rating: state.rating,
-        cap: effective(),
-        manual,
-        side: state.side,
-        start: manual ? DEFAULT_POSITION : state.start,
-        line: manual ? [] : line.slice(0, pos),
-        result: $('result').value,
-        acc: +$('acc').value,
-        match: +$('match').value,
-        trial: !!state.trial,
+        date: Date.now(), rating: state.rating, cap: effective(), manual,
+        side: $('reviewSide').value, start: manual ? DEFAULT_POSITION : state.start,
+        line: manual ? [] : line.slice(), result: $('result').value,
+        acc: +$('acc').value, match: null, trial: !!state.trial,
       };
+      let result = manual ? null : state.pgnResult;
+      const positions = [];
+      try {
+        if (pgn) {
+          const parsed = readPGN(pgn);
+          g.start = parsed.start;
+          g.line = parsed.moves;
+          result = parsed.result;
+        }
+        const board = new Chess(g.start);
+        g.line = g.line.map((item, ply) => {
+          const move = board.move(item.san);
+          if (move.color === g.side)
+            positions.push({ move, num: item.num, ply });
+          return { ...item, uci: move.lan };
+        });
+        if (board.isCheckmate()) result = board.turn() === 'w' ? '0-1' : '1-0';
+        else if (board.isDraw()) result = '1/2-1/2';
+        if (!g.result) {
+          const win = g.side === 'w' ? '1-0' : '0-1';
+          g.result = result === '1/2-1/2' ? 'تعادل' : result === win ? 'فوز' :
+            ['1-0', '0-1'].includes(result) ? 'خسارة' : 'غير محددة';
+        }
+      } catch {
+        note.textContent = 'تعذّرت قراءة النقلات. تحقّق من PGN.';
+        return;
+      }
+      if (positions.length) {
+        const controller = new AbortController();
+        const cancel = () => controller.abort();
+        $('modal').addEventListener('close', cancel);
+        const controls = [...form.elements];
+        controls.forEach(c => c.disabled = true);
+        bar.hidden = false;
+        try {
+          g.review = await reviewMoves(g, positions, controller.signal, (done, total) => {
+            bar.max = total;
+            bar.value = done;
+            note.textContent = `تحليل نقلاتك محليًا: ${done} من ${total} · أغلق للإلغاء`;
+          });
+          g.match = +(100 * g.review.matched / positions.length).toFixed(2);
+        } catch {
+          controls.forEach(c => c.disabled = false);
+          bar.hidden = true;
+          note.textContent = 'تعذّر إكمال التحليل. لم تُحفظ المباراة. أعد المحاولة.';
+          return;
+        } finally {
+          $('modal').removeEventListener('close', cancel);
+        }
+        if (!$('modal').open || !note.isConnected) return;
+      }
       state.games.push(g);
       if (state.trial) state.trial--;
       const high = (x) => x.acc > range(x.rating)?.[1];
@@ -5297,11 +5441,11 @@ function finish(manual) {
         save();
         render();
       }
-      const batch = state.games.filter((x) => x.trial).slice(-15);
+      const batch = state.games.filter((x) => x.trial).slice(-15).filter(x => x.result !== 'غير محددة');
       modal(
         'بطاقة التقرير · ' + g.result,
         report(g) +
-          (g.trial
+          (g.trial && batch.length
             ? `<small>نتيجة التدريب ${Math.round((batch.reduce((s, x) => s + (x.result === 'فوز' ? 1 : x.result === 'تعادل' ? 0.5 : 0), 0) / batch.length) * 100)}% · الهدف 60% · المتبقي ${state.trial}</small>`
             : '') +
           (stats() > 5
